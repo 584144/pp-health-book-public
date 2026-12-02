@@ -808,7 +808,8 @@ const ALIASES = [
   ['calcium', /^钙|^血钙/], ['phos', /^磷|^无机磷/], ['ferritin', /铁蛋白/], ['plt', /^血小板计数|^血小板$/], ['wbc', /^白细胞计数|^白细胞$/]
 ];
 const canon = c => { if (kindOf(c) !== 'lab') return (c.name || '').replace(/\s+/g, ''); const a = ALIASES.find(([, re]) => re.test(c.name || '')); return a ? a[0] : (c.name || '').replace(/\s+/g, ''); };
-const ckey = c => canon(c) + '|' + (c.method || '');
+// 化验指标只按名称归并：同一项目不同医院写的检测方法不一样，也放在一条走势里；影像、体格检查仍按方法分开（如超声和 DXA 骨密度）
+const ckey = c => canon(c) + '|' + (kindOf(c) === 'lab' ? '' : (c.method || ''));
 /* 指标字典：标准单位、常见别名、不同医院单位之间的换算（乘以系数换成标准单位），以及一句话说明 */
 const DICT = {
   vitd: { name: '25-羟基维生素 D', abbr: '25-OH-D', unit: 'ng/mL', conv: { 'nmol/L': 0.4006 }, alias: ['维生素D', '维D', '25羟维生素D'], desc: '反映体内维生素 D 储备，和骨骼健康、钙吸收有关' },
@@ -877,7 +878,7 @@ function flag(c) {
 /* 定性检查（抗体、HPV、过敏原、呼气试验等）按报告判定值显示阴性/阳性，不写「范围内」 */
 const QUAL = /抗体|抗原|HIV|HPV|梅毒|TPPA|sIgE|幽门|DOB|乙肝|HBsAg/i;
 const isQual = c => !!c && QUAL.test(c.name || '') && isNum(c.ref_high) && !isNum(c.ref_low);
-const flagPill = (f, c) => c && c.ref_bands && isNum(c.value) && bandOf(c) ? '<span class="pill ' + (bandOf(c).ok ? 'good' : 'bad') + '">' + (bandOf(c).ok ? '' : '▼ ') + esc(bandOf(c).label) + '</span>' : isQual(c) && isNum(c.value) ? (c.value <= c.ref_high ? '<span class="pill good">阴性（低于判定值）</span>' : '<span class="pill bad">▲ 超过判定值</span>')
+const flagPill = (f, c) => c && c.ref_bands && isNum(c.value) && bandOf(c) ? '<span class="pill ' + (bandOf(c).ok ? 'good' : 'bad') + '">' + (bandOf(c).ok ? '' : isNum(bandOf(c).lo) ? '▲ ' : '▼ ') + esc(bandOf(c).label) + '</span>' : isQual(c) && isNum(c.value) ? (c.value <= c.ref_high ? '<span class="pill good">阴性（低于判定值）</span>' : '<span class="pill bad">▲ 超过判定值</span>')
   : f === 'low' ? '<span class="pill bad">▼ 偏低</span>' : f === 'high' ? '<span class="pill bad">▲ 偏高</span>' : f === 'ok' ? '<span class="pill good">范围内</span>' : '<span class="pill">无参考范围</span>';
 const isAbn = c => !isQual(c) && (flag(c) === 'low' || flag(c) === 'high');
 /* 参考范围写清楚哪边是正常：报告分档的（如维生素 D 充足 / 不足 / 缺乏）照原报告分档显示 */
@@ -1185,6 +1186,19 @@ function drawMetric() {
   const k = ui.dataMetric, m = METRICS[k], days = ui.dataRange || allDays();
   lineChart(el, series(k, days), { smooth: k === 'vo2max' || days <= 30 ? 0 : 7, connect: k === 'vo2max', yearFmt: days >= 365, dots: days < 365, dec: m.sleep ? 1 : m.dec, fmt: m.sleep ? (v => (v / 60).toFixed(1) + 'h') : (k === 'steps' ? (v => Math.round(v / 100) / 10 + 'k') : null), height: 220, label: m.name, tip: metricTip(k) });
 }
+/* 各次报告参考范围不同时，原始数值直接比意义不大：换算成「在参考范围里的位置」
+ * 两端都有范围：0% = 下限，100% = 上限；只有上限：占上限的百分比。再按最新一次的参考范围折算成同一把尺子上的数值 */
+const refPos = c => !c || !isNum(c.value) || c.ref_bands || isQual(c) ? null : isNum(c.ref_low) && isNum(c.ref_high) && c.ref_high > c.ref_low ? (c.value - c.ref_low) / (c.ref_high - c.ref_low) : !isNum(c.ref_low) && isNum(c.ref_high) && c.ref_high > 0 ? c.value / c.ref_high : null;
+const refKey = c => (isNum(c.ref_low) ? c.ref_low : '') + '~' + (isNum(c.ref_high) ? c.ref_high : '');
+const refsDiffer = nums => nums.length > 1 && new Set(nums.map(refKey)).size > 1 && nums.every(x => refPos(x) !== null);
+const pctTxt = p => Math.round(p * 100) + '%';
+const onScale = (c, base) => { const p = refPos(c); if (p === null) return null; const v = isNum(base.ref_low) && isNum(base.ref_high) ? base.ref_low + p * (base.ref_high - base.ref_low) : p * base.ref_high; return +v.toPrecision(3); };
+const scaleTxt = base => isNum(base.ref_low) && isNum(base.ref_high) ? base.ref_low + '–' + base.ref_high : '≤ ' + base.ref_high;
+const convNote = (x, base) => { const p = refPos(x); return p === null ? '' : '换算位置 ' + pctTxt(p) + ' · 折算到 ' + scaleTxt(base) + ' 约 ' + onScale(x, base) + (base.unit ? ' ' + base.unit : ''); };
+const posPts = arr => arr.map(x => ({ d: parse(x.date), v: Math.round(refPos(x) * 1000) / 10, src: x }));
+const posTip = p => '<b>' + p.v + '%</b> 换算位置<div class="tl">原值 ' + esc(String(p.src.value)) + ' ' + esc(p.src.unit || '') + '，参考 ' + esc(refText(p.src)) + '</div>';
+const POS_HELP = '各次报告的参考范围不一样，原始数值不能直接比。换算位置：0% = 参考下限，100% = 参考上限，超过 100% 就是超出上限（只有上限的项目按占上限的百分比算）；再按最新一次的参考范围折算成同一把尺子上的数值。';
+
 /* 临床指标的时间维度：历次结果连成走势，标出与上次相比的变化 */
 const clinPts = arr => arr.map(x => ({ d: parse(x.date), v: x.value, src: x }));
 const flagWord = (f, c) => c && c.ref_bands && isNum(c.value) && bandOf(c) ? bandOf(c).label : isQual(c) && isNum(c.value) ? (c.value <= c.ref_high ? '阴性' : '超过判定值') : f === 'low' ? '偏低' : f === 'high' ? '偏高' : f === 'ok' ? '范围内' : '';
@@ -1201,14 +1215,18 @@ function openClinical(key) {
   const c = g[g.length - 1], nums = numsOf(g), conv = nums.filter(x => x.orig);
   const hist = g.slice().reverse().map((x, i, a) => { const rec = S.records.find(r => r.id === x.record_id), prev = a[i + 1];
     const sp = prev && std(prev), sx = std(x), dl = sp && isNum(sp.value) && isNum(sx.value) && sp.unit === sx.unit ? changeText([sp, sx], true) : '';
-    return '<div class="row"><div class="date-col">' + x.date.slice(0, 7) + '<br><span class="label">' + x.date.slice(8) + ' 日</span></div><div class="main"><div class="t">' + x.value + ' ' + esc(x.unit) + (dl ? ' <span class="label">' + dl + '</span>' : '') + '</div><div class="s">' + esc(x.name) + ' · ' + esc(x.source) + (rec ? ' · ' + esc(rec.title) : '') + '</div></div>' + flagPill(flag(x), x) + '</div>'; }).join('');
+    const cv = refsDiffer(nums) ? convNote(sx, nums[nums.length - 1]) : '';
+    return '<div class="row"><div class="date-col">' + x.date.slice(0, 7) + '<br><span class="label">' + x.date.slice(8) + ' 日</span></div><div class="main"><div class="t">' + x.value + ' ' + esc(x.unit) + (dl ? ' <span class="label">' + dl + '</span>' : '') + '</div><div class="s">参考 ' + esc(refText(x)) + (cv ? ' · ' + esc(cv) : '') + '</div><div class="s">' + esc(x.name) + ' · ' + esc(x.source) + (rec ? ' · ' + esc(rec.title) : '') + '</div></div>' + flagPill(flag(x), x) + '</div>'; }).join('');
+  const diff = refsDiffer(nums);
   modal('<div class="modal-head"><h2>' + esc(c.name) + '</h2><button class="x" data-close type="button" aria-label="关闭">×</button></div>' +
-    '<dl class="kv"><dt>最近值</dt><dd>' + c.value + ' ' + esc(c.unit) + ' ' + flagPill(flag(c), c) + '</dd><dt>参考范围</dt><dd>' + refText(c) + ' ' + esc(c.unit) + '</dd><dt>测量方法</dt><dd>' + esc(c.method || '未注明') + '</dd><dt>来源</dt><dd>' + esc(c.source) + ' · ' + c.date + '</dd></dl>' +
+    '<dl class="kv"><dt>最近值</dt><dd>' + c.value + ' ' + esc(c.unit) + ' ' + flagPill(flag(c), c) + '</dd><dt>参考范围</dt><dd>' + refText(c) + ' ' + esc(c.unit) + '</dd><dt>测量方法</dt><dd>' + esc(c.method || c.assay || '未注明') + '</dd><dt>来源</dt><dd>' + esc(c.source) + ' · ' + c.date + '</dd></dl>' +
     (dictOf(c) ? '<p class="help" style="margin:0">' + esc(dictOf(c).name) + (dictOf(c).abbr ? '（' + esc(dictOf(c).abbr) + '）' : '') + '：' + esc(dictOf(c).desc) + '。标准单位 ' + esc(dictOf(c).unit) + (Object.keys(dictOf(c).conv).length ? '；换算：' + Object.entries(dictOf(c).conv).map(([u, f]) => '1 ' + u + ' = ' + f + ' ' + dictOf(c).unit).join('，') : '') + '</p>' : '') +
     (conv.length ? '<p class="help" style="margin:0">有 ' + conv.length + ' 次结果原来是别的单位，已经换算成 ' + esc(nums[nums.length - 1].unit) + ' 放在一起比较（' + conv.map(x => x.date + ' 原值 ' + esc(x.orig) + '，原报告参考 ' + esc(x.origRef)).join('；') + '）。</p>' : '') +
-    (nums.length > 1 ? '<div class="label">历次走势<span class="help">（' + changeText(nums) + '；浅色带是参考范围，鼠标移上去看每次的数值）</span></div><div class="chart" id="clinChart"></div>' : '<p class="help" style="margin:0">只有一次记录，下次复查后会出现走势和对比。</p>') +
+    (nums.length > 1 ? '<div class="label">历次走势<span class="help">（' + changeText(nums) + '；浅色带是' + (refsDiffer(nums) ? '最新一次报告的' : '') + '参考范围，鼠标移上去看每次的数值）</span></div><div class="chart" id="clinChart"></div>' : '<p class="help" style="margin:0">只有一次记录，下次复查后会出现走势和对比。</p>') +
+    (diff ? '<div class="label">按参考范围换算后的走势<span class="help">（' + POS_HELP + '浅色带是 0%–100% 的正常区间）</span></div><div class="chart" id="clinChart2"></div>' : '') +
     '<div><div class="label" style="margin-bottom:4px">历次结果与原始报告</div><div class="list">' + hist + '</div></div>', true);
   if (nums.length > 1) lineChart($('#clinChart'), clinPts(nums), { refLow: c.ref_low, refHigh: c.ref_high, dec: Math.max(...nums.map(x => decOf(x.value))), height: 180, yearFmt: true, connect: true, label: c.name, tip: clinTip });
+  if (diff) lineChart($('#clinChart2'), posPts(nums), { refLow: 0, refHigh: 100, dec: 0, height: 160, yearFmt: true, connect: true, label: c.name + ' 换算位置（%）', tip: posTip });
 }
 
 /* ============ 全部指标：按身体部位归类历次检查 ============ */
@@ -1252,9 +1270,11 @@ function atlasItem(arr) {
     '<span class="pill">' + KINDS[k] + '</span><span class="label">' + arr.length + ' 次</span><span class="spacer"></span>' +
     (lab ? flagPill(f, c) + (nums.length > 1 ? '<button class="btn ghost" type="button" data-clinical="' + esc(ckey(c)) + '">看走势</button>' : '') : '') + '</div>' +
     (nums.length > 1 ? '<div class="trendline"><span class="mini">' + spark(clinPts(nums), clinTip) + '</span><span class="label">' + changeText(nums) + '</span></div>' : '') +
+    (refsDiffer(nums) ? '<div class="trendline"><span class="mini">' + spark(posPts(nums), posTip) + '</span><span class="label">参考范围不同，按位置换算：' + nums.map(x => pctTxt(refPos(x))).join(' → ') + '（0% 下限，100% 上限）</span></div>' : '') +
     '<div class="hist">' + arr.map(x => {
       const rec = S.records.find(r => r.id === x.record_id);
-      const val = lab ? '<b>' + (isNum(x.value) ? x.value : '—') + '</b> ' + esc(x.unit) + (flagWord(flag(x), x) ? ' · ' + flagWord(flag(x), x) : '') + ' <span class="label">参考 ' + refText(x) + '</span>' : esc(x.finding || '未填写结论');
+      const cv = lab && refsDiffer(nums) ? convNote(std(x), nums[nums.length - 1]) : '';
+      const val = lab ? '<b>' + (isNum(x.value) ? x.value : '—') + '</b> ' + esc(x.unit) + (flagWord(flag(x), x) ? ' · ' + flagWord(flag(x), x) : '') + ' <span class="label">参考 ' + refText(x) + (cv ? '；' + cv : '') + '</span>' : esc(x.finding || '未填写结论');
       return '<div class="h' + (rec ? ' click" data-rec="' + rec.id : '') + '"><span class="d">' + x.date + '</span><span class="f">' + val + '</span><span class="label">' + esc(x.source || (rec ? rec.org : '')) + '</span></div>';
     }).join('') + '</div></div>';
 }
