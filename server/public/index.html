@@ -1604,7 +1604,9 @@ function recovery(mid) {
   const r3 = dRange(3), base = dRange(30, addDays(TODAY, -3)), why = [];
   const sd = k => { const v = base.map(d => dayRow(d, mid)[k]).filter(isNum); if (v.length < 10) return null; const m = avg(v); return { m, s: Math.sqrt(avg(v.map(x => (x - m) ** 2))) }; };
   let pts = 0;
-  const sl = avgOf(r3, 'sleep_total', mid), slb = sd('sleep_total'); if (isNum(sl) && slb && sl < slb.m - 45) { pts++; why.push('最近 3 晚平均睡 ' + fmtPlain('sleep_total', sl) + '，比平时少'); }
+  const sl = avgOf(r3, 'sleep_total', mid), slb = sd('sleep_total'), last = dayRow(iso(TODAY), mid).sleep_total;
+  if (isNum(last) && last < 300) { pts++; why.push('昨晚只睡了 ' + fmtPlain('sleep_total', last)); }
+  else if (isNum(sl) && slb && sl < slb.m - 45) { pts++; why.push('最近 3 晚平均睡 ' + fmtPlain('sleep_total', sl) + '，比平时少'); }
   const hv = avgOf(r3, 'hrv', mid), hvb = sd('hrv'); if (isNum(hv) && hvb && hv < hvb.m - hvb.s) { pts++; why.push('HRV 近 3 天平均 ' + Math.round(hv) + ' ms，低于你平时（' + Math.round(hvb.m) + '）'); }
   const rh = avgOf(r3, 'resting_hr', mid), rhb = sd('resting_hr'); if (isNum(rh) && rhb && rh > rhb.m + rhb.s) { pts++; why.push('静息心率近 3 天平均 ' + Math.round(rh) + '，高于你平时（' + Math.round(rhb.m) + '）'); }
   const ck = ckOf(iso(TODAY), mid) || ckOf(iso(addDays(TODAY, -1)), mid);
@@ -1640,7 +1642,9 @@ function lifeAdvice(mid) {
   baselineAlerts(mid).slice(0, 1).forEach(a => out.push({ t: a.t, s: a.s }));
   // 2. 恢复
   if (rec.level !== '正常') out.push({ t: rec.level === '建议减量' ? '今天训练建议减量，或者休息一天' : '恢复值得关注：今天别安排高强度', s: rec.why.join('；') });
-  else { const sl3 = avgOf(dRange(3), 'sleep_total', mid); if (isNum(sl3) && sl3 < 360) out.push({ t: '最近几晚睡得偏少，今晚尽量早点睡', s: '近 3 晚平均 ' + fmtPlain('sleep_total', sl3) }); }
+  else { const sl3 = avgOf(dRange(3), 'sleep_total', mid), sl0 = dayRow(d, mid).sleep_total;
+  if (isNum(sl0) && sl0 < 300) out.push({ t: '昨晚只睡了 ' + fmtPlain('sleep_total', sl0) + '，今晚早点睡把觉补回来', s: '今天别安排高强度运动' });
+  else if (isNum(sl3) && sl3 < 360) out.push({ t: '最近几晚睡得偏少，今晚尽量早点睡', s: '近 3 晚平均 ' + fmtPlain('sleep_total', sl3) }); }
   // 3. 到期或逾期的复查
   S.plans.filter(p => p.member_id === mid && confirmed(p) && p.date <= iso(addDays(TODAY, 14))).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 1)
     .forEach(p => out.push({ t: (p.date < d ? '复查已逾期：' : '复查快到了：') + p.title, s: p.date + (p.note ? ' · ' + p.note : ''), go: 'plans' }));
@@ -1654,13 +1658,20 @@ function lifeAdvice(mid) {
   suppWarnings(mid).slice(0, 1).forEach(t => out.push({ t: '补剂可能重复', s: t, go: 'medical' }));
   if (life && ck && ck.date === d) {
     const tags = new Set((ck.meals || []).flatMap(mealTags));
-    if ((tr.any || (ck.exercise || []).length) && !tags.has('蛋白质') && (ck.meals || []).length) out.push({ t: '今天有运动，下一餐加一份蛋白质', s: '鱼、蛋、豆腐、瘦肉都可以；吃够整体的量，不用刻意少吃' });
+    const lowP = /偏少|不够|不足/.test(ck.protein || '');
+    if ((ck.meals || []).length === 1 && new Date().getHours() >= 14) out.push({ t: '今天只记了一顿饭' + (lowP ? '，蛋白质偏少' : ''), s: '晚上不饿也可以喝杯牛奶或酸奶、吃个鸡蛋或一份水果，别空着肚子熬夜' });
+    else if (lowP) out.push({ t: '今天蛋白质偏少，下一餐加一份', s: '鸡蛋、豆腐、鱼虾、瘦肉、牛奶都可以' });
+    else if ((tr.any || (ck.exercise || []).length) && !tags.has('蛋白质') && (ck.meals || []).length) out.push({ t: '今天有运动，下一餐加一份蛋白质', s: '鱼、蛋、豆腐、瘦肉都可以；吃够整体的量，不用刻意少吃' });
     else if ((ck.meals || []).length && !tags.has('蔬菜')) out.push({ t: '今天蔬菜偏少，下一餐加一份深色蔬菜', s: '比如西兰花、菠菜、番茄' });
     if (ck.skin && /痘/.test(ck.skin.note || '') && isFemale()) { const st = cycleStats(mid), ph = st && phaseNow(st); if (ph && (ph.k === 'pms' || ph.k === 'lut')) out.push({ t: '痘痘出现在经前，先记录观察', s: '不必因为周期就换护肤品；连续几个周期都这样再看规律' }); }
   }
   // 7. 今天计划吃的补剂还没记录
   if (life) { const plan = (S.meds || []).filter(x => x.member_id === mid && isSupp(x) && medActive(x) && /每天|每日|一天/.test(x.freq || '')), taken = suppTaken(d, mid) || [];
-    const left = plan.filter(x => !taken.some(y => y.supp.id === x.id)); if (left.length) out.push({ t: '今天的补剂：' + left.map(x => x.name).join('、'), s: '吃了在对话里说一声就算打卡', go: 'medical' }); }
+    // 按计划时间提醒：早上的问一句吃了没，晚上的到傍晚才提
+    const left = plan.filter(x => !taken.some(y => y.supp.id === x.id)), short = x => x.name.replace(/^[A-Za-z ]+/, '').replace(/[（(].*$/, ''), hr = new Date().getHours();
+    const am = left.filter(x => /早/.test(x.freq || '')), pm = left.filter(x => /晚/.test(x.freq || '') && hr >= 17), any = left.filter(x => !/早|晚/.test(x.freq || ''));
+    const parts = [am.length ? '早上的' + am.map(short).join('、') + '吃了吗' : '', pm.length ? '晚上记得吃' + pm.map(short).join('、') : '', any.length ? any.map(short).join('、') + '今天还没记录' : ''].filter(Boolean);
+    if (parts.length) out.push({ t: '补剂：' + parts.join('；'), s: '吃了在对话里说一声就算打卡', go: 'medical' }); }
   // 8. 可选护理
   if (life) dueRoutines(0, mid).slice(0, 1).forEach(r => out.push({ t: '可选护理：' + r.name + ' 到建议时间了', s: '上次 ' + (routineLast(r) || '—') + '，做不做都可以', routine: r.id }));
   return out.slice(0, 3);
